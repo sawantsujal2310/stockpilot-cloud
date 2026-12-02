@@ -96,3 +96,27 @@ def test_abc_zero_sales_products_are_class_c():
     sales = pd.DataFrame({"date": ["2026-01-01"], "product_id": ["Z0"], "units_sold": [0]})
     portfolio, _ = build_portfolio_analytics(inventory, sales)
     assert portfolio.iloc[0]["abc_class"] == "C"
+
+
+def test_abc_classification_uses_cumulative_revenue_share_bands():
+    inventory, sales, _ = load_default_data(ROOT / "data")
+    portfolio, _ = build_portfolio_analytics(inventory, sales)
+    ordered = portfolio.sort_values(
+        ["sales_revenue_90d", "product_id"], ascending=[False, True]
+    ).reset_index(drop=True)
+    total = float(ordered["sales_revenue_90d"].sum())
+    cumulative_before = 0.0
+    expected = []
+    for value in ordered["sales_revenue_90d"].astype(float):
+        if total <= 0 or value <= 0:
+            expected.append("C")
+        elif cumulative_before < 0.80:
+            expected.append("A")
+        elif cumulative_before < 0.95:
+            expected.append("B")
+        else:
+            expected.append("C")
+        if total > 0:
+            cumulative_before += value / total
+    assert ordered["abc_class"].tolist() == expected
+    assert set(ordered["abc_class"]) == {"A", "B", "C"}

@@ -200,7 +200,10 @@ if st.session_state.get("last_scan_notice"):
 # OVERVIEW
 if page == "Overview":
     st.title("Inventory Command Center")
-    st.caption("A sample-data view of stock health, demand signals and system-generated replenishment decisions.") if SHOWCASE_MODE else st.caption("A shared view of stock health, demand signals and system-generated replenishment decisions.")
+    if SHOWCASE_MODE:
+        st.caption("A sample-data view of stock health, demand signals and system-generated replenishment decisions.")
+    else:
+        st.caption("A shared view of stock health, demand signals and system-generated replenishment decisions.")
 
     total_value = float(inspected["inventory_value"].sum())
     low_count = int(inspected["stock_status"].isin(["LOW STOCK", "REORDER NOW"]).sum())
@@ -405,7 +408,7 @@ elif page == "Demand & Analytics":
 
         with tab_portfolio:
             st.subheader("ABC inventory classification")
-            st.write("Products are classified by trailing-90-day sales revenue: A = highest-value sales contributors, B = next tier, C = lower-value or no-sales items.")
+            st.write("Products are classified by trailing-90-day sales revenue using cumulative contribution: A = the first 80%, B = the next 15% (up to 95%), and C = the remainder plus zero-sales items. The product that crosses a threshold stays in the band it started in.")
             abc_summary = portfolio.groupby("abc_class", as_index=False).agg(
                 Products=("product_id", "count"),
                 Sales_Revenue_90d=("sales_revenue_90d", "sum"),

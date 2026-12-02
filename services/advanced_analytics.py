@@ -393,21 +393,25 @@ def build_portfolio_analytics(
     if portfolio.empty:
         return portfolio, details
 
-    # ABC by trailing-90-day sales revenue. Zero-sales items are always class C.
+    # ABC by trailing-90-day sales revenue. Compare cumulative *share* (0..1),
+    # not cumulative currency value, with the 80% and 95% cut-offs. Zero-sales
+    # items are always class C. The item that crosses a cut-off remains in the
+    # class whose cumulative band it started in.
     portfolio = portfolio.sort_values(["sales_revenue_90d", "product_id"], ascending=[False, True]).reset_index(drop=True)
     total_sales_value = float(portfolio["sales_revenue_90d"].sum())
-    cumulative_before = 0.0
+    cumulative_before_share = 0.0
     classifications = []
     for value in portfolio["sales_revenue_90d"].astype(float):
         if total_sales_value <= 0 or value <= 0:
             classifications.append("C")
-        elif cumulative_before < 0.80:
+        elif cumulative_before_share < 0.80:
             classifications.append("A")
-        elif cumulative_before < 0.95:
+        elif cumulative_before_share < 0.95:
             classifications.append("B")
         else:
             classifications.append("C")
-        cumulative_before += value
+        if total_sales_value > 0:
+            cumulative_before_share += value / total_sales_value
     portfolio["abc_class"] = classifications
     if total_sales_value > 0:
         portfolio["sales_value_share_pct"] = (portfolio["sales_revenue_90d"] / total_sales_value * 100.0).round(2)

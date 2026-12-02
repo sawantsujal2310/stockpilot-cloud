@@ -17,4 +17,4 @@ DEFAULT_SALES_FILE = DATA_DIR / "sales.csv"
 DEFAULT_SUPPLIERS_FILE = DATA_DIR / "suppliers.csv"
 
 APP_NAME = "StockPilot — Agentic Inventory Management"
-APP_VERSION = "1.5.2-showcase"
+APP_VERSION = "1.5.3-showcase-abcfix"
