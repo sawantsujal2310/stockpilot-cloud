@@ -1,0 +1,25 @@
+StockPilot v1.5 — Demand Forecasting & Inventory Analytics
+
+New:
+- Added a dedicated Demand & Analytics workspace.
+- Added 30-day moving average, weighted moving average, trend-adjusted and weekday-seasonal forecasting candidates.
+- Added recent holdout backtesting with MAE, WAPE and forecast-bias measures; the lowest-WAPE eligible candidate is selected.
+- Added 7-, 30-, 60- and 90-day forecast totals, recent demand trend and a 90% planning range.
+- Added an indicative lead-time stockout probability estimate.
+- Added ABC classification by trailing-90-day sales revenue.
+- Added days of inventory, estimated inventory turnover, annualized turnover and gross-margin-to-stock-value proxy.
+- Added EOQ, service-level-based safety stock and optimized reorder-point planning.
+- Added configurable order-cost, holding-cost and service-level assumptions.
+- Added CSV exports and a multi-sheet Excel management analytics workbook.
+
+Compatibility:
+- Preserves the v1.4 purchase-order lifecycle, autonomous replenishment, SQLite tables and stock-balance ledger.
+- No database schema migration is required. Copy the v1.4 inventory_ai.db into the v1.5 inventory_ai folder before first launch to retain all history.
+- No external AI API or paid credits are required.
+
+Limitations:
+- Forecast methods and inventory economics are deterministic estimates.
+- ABC uses sales revenue rather than profit contribution.
+- Turnover uses current on-hand inventory value as a proxy for average inventory because historical stock snapshots are not available.
+- EOQ requires an assumed fixed order cost and holding-cost rate.
+- Stockout probability is an indicative normal approximation, not a guarantee.

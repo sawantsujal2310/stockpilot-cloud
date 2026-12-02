@@ -1,0 +1,31 @@
+StockPilot v1.4.0 — Purchase Order Lifecycle & Goods Receipt
+
+New capabilities
+- Added an internal purchase-order lifecycle separate from approval status:
+  NOT_ORDERED, ORDERED, PARTIALLY_RECEIVED, RECEIVED and CLOSED.
+- Approved orders can be recorded as placed with an order date, expected delivery date and supplier reference.
+- Added multiple partial goods receipts against a single PO.
+- Receipt validation prevents receiving more units than remain outstanding and prevents receipt before an order is recorded as placed.
+- Goods receipts update persistent SQLite on-hand and on-order inventory balances.
+- Inventory balances survive Streamlit reruns and app restarts.
+- Added PO closure after the full ordered quantity has been received.
+- Added receipt-level history with quantity, date, unit cost, reference and notes.
+- Added empirical supplier delivery metrics from completed POs with recorded order and final receipt dates.
+- Closed/cancelled POs no longer block future autonomous replenishment as open commitments.
+- Importing an inventory file establishes a new stock-count baseline in the persistent balances ledger.
+
+Database migration
+- v1.0-v1.3 SQLite databases are migrated in place.
+- Existing purchase orders, approval decisions, action logs and monitoring runs are retained.
+- Existing orders receive the lifecycle default NOT_ORDERED; no historical supplier shipment or receipt is assumed.
+
+Safety and limitations
+- Marking an order as placed is an internal record only; the user must have actually placed it externally.
+- StockPilot does not email suppliers, call supplier APIs, transmit purchase orders, authorize payments or make financial transactions.
+- Goods receipts update StockPilot's local on-hand/on-order balance; the user must enter accurate physical counts and receipt details.
+- Supplier historical delivery metrics are blank until at least one tracked PO has been fully received.
+
+Validation
+- 25 automated tests passed, including v1.3 database migration, partial receipt, over-receipt rejection, stock balance persistence, supplier delivery metrics and closed-PO replenishment behavior.
+- Python modules compile successfully.
+- Streamlit browser UI was not launched in the build environment because Streamlit is not installed there; verify the interface locally after running run_windows.bat.

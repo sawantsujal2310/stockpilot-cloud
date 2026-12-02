@@ -1,0 +1,23 @@
+StockPilot v1.3.0 — Autonomous Replenishment
+
+New:
+- Optional Autonomous Replenishment Agent runs after each scheduled monitoring scan.
+- Creates internal PENDING_APPROVAL purchase-order drafts for URGENT REORDER items only.
+- Conservative quantity cap: on-hand stock + on-order + draft quantity cannot exceed max_stock.
+- Configurable per-draft value, per-scan total value, per-scan draft count, outstanding autonomous draft count and outstanding value limits.
+- Prevents duplicate drafts when a product already has a PENDING_APPROVAL or APPROVED PO.
+- Applies a 7-day cooldown following a human rejection, using the actual rejection event timestamp.
+- Stores auto-replenishment actions and skip reasons in each monitoring run and the activity log.
+- Purchase-order Source distinguishes MANUAL from AUTONOMOUS.
+- v1.0-v1.2 SQLite databases are migrated in place; existing PO and activity records are preserved.
+
+Safety:
+- Feature disabled by default.
+- Only internal purchase-order drafts are created.
+- No external supplier communication, order transmission, approval, payment or financial transaction occurs.
+- Approved orders remain treated as open commitments because goods receipt/closure is not part of this version.
+
+Validation:
+- 19 automated tests passed in the build environment.
+- Legacy database migration smoke test passed.
+- Streamlit browser UI was not launched in the build environment; launch on the user's Windows computer to verify the interface.

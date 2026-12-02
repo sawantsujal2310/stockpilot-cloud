@@ -1,0 +1,7 @@
+supplier_id,supplier_name,avg_lead_time_days,on_time_rate,location
+S01,Nova Components,6,0.96,Mumbai
+S02,TechSource Distributors,9,0.82,Pune
+S03,Prime Electronics Supply,13,0.72,Bengaluru
+S04,OfficePro Wholesale,18,0.91,Navi Mumbai
+S05,Everyday Essentials,8,0.97,Thane
+S06,PaperTrail Traders,4,0.99,Pune

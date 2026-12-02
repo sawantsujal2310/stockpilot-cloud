@@ -1,0 +1,15 @@
+StockPilot v1.4 → v1.5 upgrade guide
+
+IMPORTANT: Copy the existing database before launching v1.5 so your PO history, goods receipts, stock balances, monitoring history and audit log remain available.
+
+1. In the v1.4 Command Prompt window, press Ctrl+C. If Windows asks "Terminate batch job (Y/N)?", type Y and press Enter.
+2. Download and extract StockPilot v1.5 into a NEW folder. Keep the v1.4 folder as your backup.
+3. Open the old v1.4\inventory_ai folder. Copy the file named inventory_ai.db (it should be beside app.py).
+4. Open the new v1.5\inventory_ai folder. Paste inventory_ai.db beside the new app.py.
+5. If the new v1.5 folder already contains an inventory_ai.db, close any running StockPilot window first. Make a backup of that new database if you need it, then replace it with the v1.4 database you copied.
+6. Double-click run_windows.bat in the new v1.5\inventory_ai folder.
+7. Open the Local URL printed in the terminal, normally http://localhost:8501.
+8. Confirm the old POs are present under Reorder & Purchase Orders, and goods receipts / stock balances are still reflected. Your completed POs and stock counts should remain unchanged.
+9. Open Demand & Analytics in the left sidebar to use the v1.5 forecasting and analytics features.
+
+Database note: v1.5 does not require a database schema migration. The v1.4 database is compatible and should be copied as-is. Do not copy the SQLite -wal or -shm files while the old application is running; stop the v1.4 app first.

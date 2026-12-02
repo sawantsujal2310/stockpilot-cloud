@@ -1,0 +1,26 @@
+product_id,product_name,category,supplier_id,current_stock,min_stock,max_stock,safety_stock,unit_cost,selling_price,lead_time_days,on_order
+P100,Wireless Mouse,Electronics,S01,22,10,100,15,350,699,5,0
+P101,Mechanical Keyboard,Electronics,S02,90,20,150,25,1150,1999,7,0
+P102,USB-C Charging Cable,Accessories,S01,8,15,100,20,120,299,6,0
+P103,24-inch Monitor,Electronics,S03,12,5,30,5,6200,8999,15,0
+P104,Bluetooth Headphones,Electronics,S02,0,8,60,12,950,1799,8,0
+P105,HD Webcam,Electronics,S03,16,5,40,5,1450,2499,10,0
+P106,Ergonomic Office Chair,Furniture,S04,120,10,80,8,5400,8999,20,0
+P107,LED Desk Lamp,Home & Office,S04,45,10,90,10,420,899,8,0
+P108,Insulated Water Bottle,Lifestyle,S05,7,12,100,12,240,599,10,0
+P109,A5 Notebook Pack,Stationery,S06,800,50,500,50,45,99,4,0
+P110,Ball Pen Pack,Stationery,S06,35,20,250,20,28,59,4,0
+P111,Desktop Stapler,Stationery,S06,16,5,40,5,85,159,7,0
+P112,Travel Backpack,Lifestyle,S05,60,12,75,15,780,1499,9,0
+P113,"20,000mAh Power Bank",Electronics,S02,10,12,50,10,980,1699,14,0
+P114,HDMI Cable 2m,Accessories,S01,145,10,90,15,95,249,6,0
+P115,Laser Printer Toner,Electronics,S03,3,8,35,8,1850,2899,12,0
+P116,A4 Paper Ream,Stationery,S06,250,30,400,20,210,299,4,0
+P117,1TB External SSD,Electronics,S03,22,10,60,15,4100,5799,10,0
+P118,Wi-Fi Router,Electronics,S02,18,8,70,8,1650,2699,20,0
+P119,Scientific Calculator,Electronics,S05,30,8,50,8,620,999,12,0
+P120,Adjustable Phone Stand,Accessories,S01,0,10,100,12,160,399,7,0
+P121,Whiteboard Marker Set,Stationery,S06,55,10,120,10,75,149,5,0
+P122,Large Mouse Pad,Accessories,S01,200,15,100,15,110,299,6,0
+P123,AA Alkaline Batteries 4-pack,Home & Office,S05,40,15,150,15,90,179,5,0
+P124,Surge Protector 4-socket,Electronics,S04,42,10,80,12,520,899,12,0
