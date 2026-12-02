@@ -1,0 +1,14 @@
+StockPilot v1.5.1-cloud
+
+Hosted deployment additions:
+- Render Blueprint for a public HTTPS web service in Singapore.
+- Persistent SQLite database and shared dataset paths mounted under /var/data.
+- Shared-password sign-in gate for hosted workspaces.
+- Shared inventory, sales and supplier CSV persistence across user sessions and app restarts.
+- Cloud database restore tool for importing an existing inventory_ai.db, with integrity checks and an automatic pre-restore backup.
+- Consistent database backup download from Data & Settings.
+- SQLite WAL mode and busy timeout for safer single-instance concurrent access.
+- Explicit warning/confirmation for shared dataset reset.
+- Cloud deployment guide and data/security limitations.
+
+This remains a single shared workspace, not a multi-tenant SaaS service. It should run as one Render instance with a persistent disk; PostgreSQL, individual accounts and role-based permissions are required for larger or more sensitive deployments.

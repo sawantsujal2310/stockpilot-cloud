@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from io import BytesIO
@@ -18,7 +19,7 @@ from agents.local_assistant import answer_locally
 from agents.optimization_agent import InventoryOptimizationAgent
 from agents.reorder_agent import ReorderAgent
 from agents.supplier_agent import SupplierAgent
-from config.settings import APP_NAME, APP_VERSION, DB_PATH, DATA_DIR
+from config.settings import APP_NAME, APP_VERSION, DB_PATH, DATA_DIR, SHARED_DATA_DIR, CLOUD_MODE, SHOWCASE_MODE
 from services.data_service import (
     export_csv, load_default_data, normalize_inventory, normalize_sales,
     normalize_suppliers, read_tabular_upload,
@@ -32,9 +33,18 @@ from services.database import (
     list_purchase_order_receipts, get_supplier_delivery_performance,
 )
 from services.monitor_service import MonitorService
+from services.shared_data import load_shared_data, save_shared_data, shared_data_fingerprint
+from services.auth import require_access
+from services.db_restore import restore_database, database_backup_bytes
 from agents.forecasting_agent import ForecastingAgent
+from services.showcase import session_database_path, delete_session_database
 
 st.set_page_config(page_title=APP_NAME, page_icon="📦", layout="wide")
+# In public showcase mode, every browser session gets its own temporary SQLite ledger.
+# No visitor can overwrite another visitor's demo purchase orders or stock movements.
+if SHOWCASE_MODE:
+    DB_PATH = session_database_path(st.session_state)
+require_access()
 init_db(DB_PATH)
 ensure_v14_schema(DB_PATH)
 
@@ -51,13 +61,26 @@ def get_monitor_service():
 
 
 def load_data_state():
-    if "inventory_df" not in st.session_state:
-        inv, sales, suppliers = get_sample_data()
-        st.session_state.sales_df = sales
-        st.session_state.suppliers_df = suppliers
-        st.session_state.inventory_df = inv
-    # SQLite is the persistent stock-balance ledger. Seed new product IDs once,
-    # then overlay saved stock/on-order balances on every app rerun.
+    if SHOWCASE_MODE:
+        # The bundled CSV files in GitHub are the read-only source of truth for the
+        # public demo. Visitor-specific movements are applied to their temporary DB.
+        if "inventory_df" not in st.session_state:
+            inv, sales, suppliers = get_sample_data()
+            st.session_state.inventory_df = inv.copy(deep=True)
+            st.session_state.sales_df = sales.copy(deep=True)
+            st.session_state.suppliers_df = suppliers.copy(deep=True)
+    else:
+        # Persistent/managed deployment mode retains the shared dataset behaviour.
+        current_fingerprint = shared_data_fingerprint(SHARED_DATA_DIR)
+        if ("inventory_df" not in st.session_state or
+                st.session_state.get("shared_data_fingerprint") != current_fingerprint):
+            inv, sales, suppliers = load_shared_data(DATA_DIR, SHARED_DATA_DIR)
+            st.session_state.inventory_df = inv
+            st.session_state.sales_df = sales
+            st.session_state.suppliers_df = suppliers
+            st.session_state.shared_data_fingerprint = shared_data_fingerprint(SHARED_DATA_DIR)
+
+    # Each showcase visitor has an isolated temporary stock-balance ledger.
     seed_inventory_balances(DB_PATH, st.session_state.inventory_df)
     st.session_state.inventory_df = apply_inventory_balances(DB_PATH, st.session_state.inventory_df)
     if "chat_history" not in st.session_state:
@@ -65,11 +88,13 @@ def load_data_state():
 
 
 load_data_state()
-monitor_service = get_monitor_service()
+# Streamlit Community Cloud may hibernate/restart; recurring in-process workers
+# are deliberately disabled in the free public showcase. Manual scans remain available.
+monitor_service = None if SHOWCASE_MODE else get_monitor_service()
 
 def refresh_inventory_after_movement():
     st.session_state.inventory_df = apply_inventory_balances(DB_PATH, st.session_state.inventory_df)
-    if monitor_service.is_running():
+    if monitor_service is not None and monitor_service.is_running():
         monitor_service.update_data_snapshot(
             st.session_state.inventory_df, st.session_state.sales_df, st.session_state.suppliers_df
         )
@@ -107,26 +132,56 @@ with st.sidebar:
     )
     st.divider()
     st.subheader("Agent engine")
-    st.success("Local multi-agent engine active")
+    st.success("Rule-based multi-agent engine active")
     st.caption("No Claude account, API key, paid credits or external AI service required.")
     st.divider()
     st.subheader("Quick actions")
     if st.button("Run inventory scan", use_container_width=True, type="primary"):
         st.session_state.scan_results = scan_data()
         st.session_state.last_scan_notice = "Inventory scan completed. Results are refreshed."
-    if st.button("Reset to sample data", use_container_width=True):
-        inv, sales, suppliers = get_sample_data()
-        # Explicit demo reset also resets the persistent stock-count baseline.
-        replace_inventory_balances(DB_PATH, inv)
-        st.session_state.inventory_df = apply_inventory_balances(DB_PATH, inv)
-        st.session_state.sales_df = sales
-        st.session_state.suppliers_df = suppliers
-        if monitor_service.is_running():
-            monitor_service.update_data_snapshot(st.session_state.inventory_df, sales, suppliers)
-        st.session_state.pop("scan_results", None)
-        st.session_state.last_scan_notice = "Sample data and sample stock balances restored. Purchase-order and audit history was retained."
-        st.rerun()
-    st.caption("Purchase orders are internal records. StockPilot does not contact suppliers, transmit orders or make payments.")
+    if st.button("Reset my demo session" if SHOWCASE_MODE else "Reset to sample data", use_container_width=True):
+        st.session_state.confirm_sample_reset = True
+    if st.session_state.get("confirm_sample_reset"):
+        if SHOWCASE_MODE:
+            st.warning("This resets only your browser session's temporary demo transactions and stock movements. It does not change the sample CSV files in GitHub or other visitors' sessions.")
+        else:
+            st.warning("This replaces the shared inventory, sales and supplier datasets for every signed-in user and resets stock balances to the sample baseline.")
+        confirm_col, cancel_col = st.columns(2)
+        if confirm_col.button("Confirm reset", type="primary", key="confirm_sample_reset_button"):
+            inv, sales, suppliers = get_sample_data()
+            if SHOWCASE_MODE:
+                delete_session_database(DB_PATH)
+                init_db(DB_PATH)
+                ensure_v14_schema(DB_PATH)
+                st.session_state.inventory_df = inv.copy(deep=True)
+                st.session_state.sales_df = sales.copy(deep=True)
+                st.session_state.suppliers_df = suppliers.copy(deep=True)
+                seed_inventory_balances(DB_PATH, st.session_state.inventory_df)
+                st.session_state.inventory_df = apply_inventory_balances(DB_PATH, st.session_state.inventory_df)
+            else:
+                save_shared_data(inv, sales, suppliers, SHARED_DATA_DIR)
+                st.session_state.shared_data_fingerprint = shared_data_fingerprint(SHARED_DATA_DIR)
+                replace_inventory_balances(DB_PATH, inv)
+                st.session_state.inventory_df = apply_inventory_balances(DB_PATH, inv)
+                st.session_state.sales_df = sales
+                st.session_state.suppliers_df = suppliers
+                if monitor_service is not None and monitor_service.is_running():
+                    monitor_service.update_data_snapshot(st.session_state.inventory_df, sales, suppliers)
+            st.session_state.pop("scan_results", None)
+            st.session_state.pop("confirm_sample_reset", None)
+            st.session_state.chat_history = []
+            st.session_state.last_scan_notice = "Your demo session has been reset to the original sample data."
+            st.rerun()
+        if cancel_col.button("Cancel", key="cancel_sample_reset_button"):
+            st.session_state.pop("confirm_sample_reset", None)
+            st.rerun()
+    if SHOWCASE_MODE:
+        st.caption("Public showcase · synthetic sample data · isolated temporary session · no permanent business records.")
+    st.caption("Purchase orders are internal demo records. StockPilot does not contact suppliers, transmit orders or make payments.")
+
+
+if SHOWCASE_MODE:
+    st.info("🌐 **PUBLIC SHOWCASE MODE** — Sample inventory and sales data are bundled with the app. Each visitor has an isolated temporary demo session. Your test changes are not shared with other visitors and may reset when the app sleeps or restarts. Do not enter real business or confidential data.")
 
 inventory = st.session_state.inventory_df
 sales = st.session_state.sales_df
@@ -145,7 +200,7 @@ if st.session_state.get("last_scan_notice"):
 # OVERVIEW
 if page == "Overview":
     st.title("Inventory Command Center")
-    st.caption("A live view of stock health, demand signals and locally generated replenishment decisions.")
+    st.caption("A sample-data view of stock health, demand signals and system-generated replenishment decisions.") if SHOWCASE_MODE else st.caption("A shared view of stock health, demand signals and system-generated replenishment decisions.")
 
     total_value = float(inspected["inventory_value"].sum())
     low_count = int(inspected["stock_status"].isin(["LOW STOCK", "REORDER NOW"]).sum())
@@ -399,7 +454,7 @@ elif page == "Demand & Analytics":
 # AGENT CENTER
 elif page == "Agent Center":
     st.title("AI Agent Workspace")
-    st.caption("A local coordinator routes each request to specialist inventory agents. All analysis runs on your computer; no API key or AI credits are used.")
+    st.caption("The coordinator routes requests to specialist inventory agents. Analysis runs on the StockPilot server; no external AI API or paid model credits are required.")
     st.success("Local agent network online · Inventory · Forecasting · Reorder · Supplier · Optimization")
     st.info("This version uses explainable rules and Python data tools rather than a cloud LLM. It can monitor, analyse, recommend, create draft POs and log actions without external AI calls.")
 
@@ -450,185 +505,246 @@ elif page == "Agent Center":
 
 # AUTONOMOUS MONITORING
 elif page == "Autonomous Monitoring":
-    st.title("Autonomous Inventory Monitoring")
-    st.caption("Schedule recurring local scans while the StockPilot app process is running.")
-    st.info(
-        "The monitoring worker repeatedly runs the inventory, forecasting, reorder, supplier and "
-        "optimization checks. Optional autonomous replenishment can create INTERNAL purchase-order "
-        "drafts for urgent items only. Drafts always require human approval; this application never "
-        "contacts suppliers, sends orders or spends money."
-    )
-    st.subheader("Autonomous replenishment")
-    auto_enabled = st.checkbox(
-        "Enable automatic purchase-order draft creation for URGENT REORDER items",
-        value=False,
-        help="Disabled by default. When enabled, each monitoring cycle may create limited internal drafts for urgent products only.",
-    )
-    budget_col1, budget_col2, budget_col3, budget_col4, budget_col5 = st.columns(5)
-    with budget_col1:
-        max_line_value = st.number_input(
-            "Maximum value per draft (₹)", min_value=500.0, max_value=1_000_000.0,
-            value=10_000.0, step=500.0,
+    if SHOWCASE_MODE:
+        st.title("Autonomous Inventory Monitoring")
+        st.caption("Run on-demand multi-agent scans in this public showcase.")
+        st.warning("Recurring background schedules are disabled in the free showcase. Streamlit Community Cloud can hibernate inactive apps, and a temporary demo session is not a reliable always-on worker. Use Run one demo scan now to explore the monitoring agents.")
+        st.info("Optional auto-replenishment can create temporary internal purchase-order drafts for urgent items. Drafts remain in your browser session only and always require human approval. No supplier is contacted and no payment is made.")
+        auto_enabled = st.checkbox(
+            "Also create demo purchase-order drafts for eligible URGENT REORDER items",
+            value=False,
+            help="One-time demo only. Drafts are temporary and isolated to this browser session.",
         )
-    with budget_col2:
-        max_cycle_value = st.number_input(
-            "Maximum total draft value per scan (₹)", min_value=500.0, max_value=2_000_000.0,
-            value=25_000.0, step=1_000.0,
-        )
-    with budget_col3:
-        max_drafts_per_cycle = st.number_input(
-            "Maximum drafts per scan", min_value=1, max_value=10, value=3, step=1,
-        )
-    with budget_col4:
-        max_open_drafts = st.number_input(
-            "Maximum outstanding auto drafts", min_value=1, max_value=20, value=3, step=1,
-        )
-    with budget_col5:
-        max_open_value = st.number_input(
-            "Maximum outstanding auto value (₹)", min_value=500.0, max_value=2_000_000.0,
-            value=25_000.0, step=1_000.0,
-        )
-    st.caption(
-        "Safety rules: urgent items only; each quantity is capped at the product's maximum-stock level; "
-        "per-order, per-scan, outstanding-draft count and outstanding-value limits apply; existing PENDING_APPROVAL/APPROVED POs block duplicates; "
-        "recently rejected products have a 7-day cooldown. Approved drafts remain open until a receipt/closure workflow exists."
-    )
-    auto_config = {
-        "enabled": bool(auto_enabled),
-        "max_line_value": float(max_line_value),
-        "max_cycle_value": float(max_cycle_value),
-        "max_drafts_per_cycle": int(max_drafts_per_cycle),
-        "max_open_drafts": int(max_open_drafts),
-        "max_open_value": float(max_open_value),
-        "rejected_cooldown_days": 7,
-    }
-
-    running = monitor_service.is_running()
-    latest = get_latest_monitor_run(DB_PATH)
-    status_col, interval_col, last_col, auto_status_col = st.columns(4)
-    active_auto_config = monitor_service.auto_replenishment_config()
-    status_col.metric("Monitoring status", "RUNNING" if running else "STOPPED")
-    interval_col.metric(
-        "Scan interval",
-        f"{monitor_service.interval_seconds() // 60} min" if running else "Not scheduled",
-    )
-    last_col.metric(
-        "Last scan",
-        latest["completed_at"].split("T")[-1] if latest and latest.get("completed_at") else "Never",
-    )
-    auto_status_col.metric(
-        "Auto draft engine",
-        "ON" if running and active_auto_config.get("enabled", False) else "OFF",
-    )
-
-    st.subheader("Schedule")
-    interval_minutes = st.selectbox(
-        "Run a full scan every",
-        [1, 5, 15, 30, 60, 120],
-        index=4,
-        format_func=lambda value: f"{value} minute" if value == 1 else f"{value} minutes",
-        help="The first scan starts immediately. Later scans repeat at the selected interval.",
-    )
-    start_col, stop_col, scan_col = st.columns(3)
-    with start_col:
-        if st.button("Start / Update Monitoring", type="primary", use_container_width=True):
+        b1, b2, b3 = st.columns(3)
+        with b1:
+            max_line_value = st.number_input("Maximum value per draft (₹)", min_value=500.0, max_value=1_000_000.0, value=10_000.0, step=500.0)
+        with b2:
+            max_cycle_value = st.number_input("Maximum total draft value per scan (₹)", min_value=500.0, max_value=2_000_000.0, value=25_000.0, step=1_000.0)
+        with b3:
+            max_drafts_per_cycle = st.number_input("Maximum drafts per scan", min_value=1, max_value=10, value=3, step=1)
+        auto_config = {
+            "enabled": bool(auto_enabled),
+            "max_line_value": float(max_line_value),
+            "max_cycle_value": float(max_cycle_value),
+            "max_drafts_per_cycle": int(max_drafts_per_cycle),
+            "max_open_drafts": 3,
+            "max_open_value": 25_000.0,
+            "rejected_cooldown_days": 7,
+        }
+        if st.button("Run one demo scan now", type="primary", use_container_width=True):
             try:
-                created = monitor_service.start(
-                    inventory, sales, suppliers, interval_minutes,
-                    auto_replenishment_config=auto_config,
-                )
-                st.success(
-                    "Automatic monitoring started. The first scan runs immediately."
-                    if created else
-                    "Monitoring settings and the active dataset snapshot have been updated."
-                )
-                st.rerun()
-            except Exception as exc:
-                st.error(f"Could not start monitoring: {exc}")
-    with stop_col:
-        if st.button("Stop Monitoring", disabled=not running, use_container_width=True):
-            stopped = monitor_service.stop()
-            st.success("Monitoring stopped." if stopped else "Stop requested; the current scan is finishing.")
-            st.rerun()
-    with scan_col:
-        if st.button("Run One Scan Now", use_container_width=True):
-            try:
-                with st.spinner("Running all monitoring agents..."):
-                    st.session_state.scan_results = monitor_service.scan_once(
-                        inventory, sales, suppliers, auto_replenishment_config=auto_config,
+                demo_monitor = MonitorService(DB_PATH)
+                with st.spinner("Running inventory, reorder, supplier and optimization agents..."):
+                    st.session_state.scan_results = demo_monitor.scan_once(
+                        inventory, sales, suppliers, auto_replenishment_config=auto_config
                     )
-                st.success("One-time scan completed and saved to monitoring history.")
+                st.success("Demo scan completed. Results and any eligible draft POs are saved temporarily in your session.")
                 st.rerun()
             except Exception as exc:
-                st.error(f"Scan failed: {exc}")
-
-    if running:
-        st.success(
-            "Monitoring is active in the local StockPilot process. Keep the black Command Prompt "
-            "window running. The worker continues while the app server remains open."
+                st.error(f"Demo scan failed: {type(exc).__name__}: {exc}")
+        latest = get_latest_monitor_run(DB_PATH)
+        if latest:
+            st.subheader("Latest scan findings")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Products scanned", int(latest.get("products_scanned", 0)))
+            m2.metric("Critical alerts", int(latest.get("critical_alerts", 0)))
+            m3.metric("Warnings", int(latest.get("warning_alerts", 0)))
+            m4.metric("Information alerts", int(latest.get("info_alerts", 0)))
+            alert_rows = latest.get("alerts", [])
+            if alert_rows:
+                show_df(pd.DataFrame(alert_rows), height=270)
+            auto_rows = latest.get("auto_replenishment", [])
+            if auto_rows:
+                st.subheader("Temporary autonomous draft decisions")
+                show_df(pd.DataFrame(auto_rows), height=240)
+        st.subheader("This session's monitoring history")
+        run_history = list_monitor_runs(DB_PATH, limit=50)
+        if run_history.empty:
+            st.caption("No demo scans have been run in this browser session yet.")
+        else:
+            history_columns = ["run_id", "started_at", "completed_at", "status", "products_scanned", "critical_alerts", "warning_alerts", "info_alerts", "error_message"]
+            show_df(run_history[history_columns], height=240)
+    else:
+        st.title("Autonomous Inventory Monitoring")
+        st.caption("Schedule recurring scans while the StockPilot server process is running.")
+        st.info(
+            "The monitoring worker repeatedly runs the inventory, forecasting, reorder, supplier and "
+            "optimization checks. Optional autonomous replenishment can create INTERNAL purchase-order "
+            "drafts for urgent items only. Drafts always require human approval; this application never "
+            "contacts suppliers, sends orders or spends money."
         )
+        st.subheader("Autonomous replenishment")
+        auto_enabled = st.checkbox(
+            "Enable automatic purchase-order draft creation for URGENT REORDER items",
+            value=False,
+            help="Disabled by default. When enabled, each monitoring cycle may create limited internal drafts for urgent products only.",
+        )
+        budget_col1, budget_col2, budget_col3, budget_col4, budget_col5 = st.columns(5)
+        with budget_col1:
+            max_line_value = st.number_input(
+                "Maximum value per draft (₹)", min_value=500.0, max_value=1_000_000.0,
+                value=10_000.0, step=500.0,
+            )
+        with budget_col2:
+            max_cycle_value = st.number_input(
+                "Maximum total draft value per scan (₹)", min_value=500.0, max_value=2_000_000.0,
+                value=25_000.0, step=1_000.0,
+            )
+        with budget_col3:
+            max_drafts_per_cycle = st.number_input(
+                "Maximum drafts per scan", min_value=1, max_value=10, value=3, step=1,
+            )
+        with budget_col4:
+            max_open_drafts = st.number_input(
+                "Maximum outstanding auto drafts", min_value=1, max_value=20, value=3, step=1,
+            )
+        with budget_col5:
+            max_open_value = st.number_input(
+                "Maximum outstanding auto value (₹)", min_value=500.0, max_value=2_000_000.0,
+                value=25_000.0, step=1_000.0,
+            )
         st.caption(
-            "The worker uses a copy of the dataset that was active when monitoring was started. "
-            "After uploading new data, select Start / Update Monitoring again to refresh that copy."
+            "Safety rules: urgent items only; each quantity is capped at the product's maximum-stock level; "
+            "per-order, per-scan, outstanding-draft count and outstanding-value limits apply; existing PENDING_APPROVAL/APPROVED POs block duplicates; "
+            "recently rejected products have a 7-day cooldown. Approved drafts remain open until a receipt/closure workflow exists."
         )
-    else:
-        st.warning(
-            "Monitoring is stopped. Start it here to run recurring scans. Closing the Command Prompt "
-            "or stopping Streamlit ends the monitoring worker."
+        auto_config = {
+            "enabled": bool(auto_enabled),
+            "max_line_value": float(max_line_value),
+            "max_cycle_value": float(max_cycle_value),
+            "max_drafts_per_cycle": int(max_drafts_per_cycle),
+            "max_open_drafts": int(max_open_drafts),
+            "max_open_value": float(max_open_value),
+            "rejected_cooldown_days": 7,
+        }
+
+        running = monitor_service.is_running()
+        latest = get_latest_monitor_run(DB_PATH)
+        status_col, interval_col, last_col, auto_status_col = st.columns(4)
+        active_auto_config = monitor_service.auto_replenishment_config()
+        status_col.metric("Monitoring status", "RUNNING" if running else "STOPPED")
+        interval_col.metric(
+            "Scan interval",
+            f"{monitor_service.interval_seconds() // 60} min" if running else "Not scheduled",
+        )
+        last_col.metric(
+            "Last scan",
+            latest["completed_at"].split("T")[-1] if latest and latest.get("completed_at") else "Never",
+        )
+        auto_status_col.metric(
+            "Auto draft engine",
+            "ON" if running and active_auto_config.get("enabled", False) else "OFF",
         )
 
-    last_error = monitor_service.last_error()
-    if last_error:
-        st.error(f"Most recent monitoring error: {last_error}")
+        st.subheader("Schedule")
+        interval_minutes = st.selectbox(
+            "Run a full scan every",
+            [1, 5, 15, 30, 60, 120],
+            index=4,
+            format_func=lambda value: f"{value} minute" if value == 1 else f"{value} minutes",
+            help="The first scan starts immediately. Later scans repeat at the selected interval.",
+        )
+        start_col, stop_col, scan_col = st.columns(3)
+        with start_col:
+            if st.button("Start / Update Monitoring", type="primary", use_container_width=True):
+                try:
+                    created = monitor_service.start(
+                        inventory, sales, suppliers, interval_minutes,
+                        auto_replenishment_config=auto_config,
+                    )
+                    st.success(
+                        "Automatic monitoring started. The first scan runs immediately."
+                        if created else
+                        "Monitoring settings and the active dataset snapshot have been updated."
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not start monitoring: {exc}")
+        with stop_col:
+            if st.button("Stop Monitoring", disabled=not running, use_container_width=True):
+                stopped = monitor_service.stop()
+                st.success("Monitoring stopped." if stopped else "Stop requested; the current scan is finishing.")
+                st.rerun()
+        with scan_col:
+            if st.button("Run One Scan Now", use_container_width=True):
+                try:
+                    with st.spinner("Running all monitoring agents..."):
+                        st.session_state.scan_results = monitor_service.scan_once(
+                            inventory, sales, suppliers, auto_replenishment_config=auto_config,
+                        )
+                    st.success("One-time scan completed and saved to monitoring history.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Scan failed: {exc}")
 
-    st.subheader("Latest scan findings")
-    if not latest:
-        st.info("No scheduled monitoring runs have been recorded yet. Start monitoring or run a one-time scan.")
-    elif latest.get("status") == "FAILED":
-        st.error(f"Last scan failed: {latest.get('error_message', 'Unknown error')}")
-    else:
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Products scanned", int(latest.get("products_scanned", 0)))
-        m2.metric("Critical alerts", int(latest.get("critical_alerts", 0)))
-        m3.metric("Warnings", int(latest.get("warning_alerts", 0)))
-        m4.metric("Information alerts", int(latest.get("info_alerts", 0)))
-        alert_rows = latest.get("alerts", [])
-        if alert_rows:
-            show_df(pd.DataFrame(alert_rows), height=270)
+        if running:
+            st.success(
+                "Monitoring is active in the StockPilot server process. The worker continues while "
+                "the hosted service instance is running. A service restart or redeploy stops the worker; "
+                "start monitoring again after deployment maintenance."
+            )
+            st.caption(
+                "The worker uses a copy of the dataset that was active when monitoring was started. "
+                "After uploading new data, select Start / Update Monitoring again to refresh that copy."
+            )
         else:
-            st.success("The latest scan found no alerts.")
+            st.warning(
+                "Monitoring is stopped. Start it here to run recurring scans. Stopping or restarting "
+                "the StockPilot server ends the in-process monitoring worker."
+            )
 
-        st.subheader("Autonomous replenishment decisions")
-        auto_rows = latest.get("auto_replenishment", [])
-        if auto_rows:
-            auto_df = pd.DataFrame(auto_rows)
-            created_rows = auto_df[auto_df["status"] == "DRAFT_CREATED"] if "status" in auto_df else pd.DataFrame()
-            if not created_rows.empty:
-                total_auto_value = float(created_rows["estimated_value"].sum())
-                st.success(
-                    f"Created {len(created_rows)} internal purchase-order draft(s) "
-                    f"totalling {fmt_inr(total_auto_value)}. All are awaiting human approval."
-                )
-            show_df(auto_df, height=260)
+        last_error = monitor_service.last_error()
+        if last_error:
+            st.error(f"Most recent monitoring error: {last_error}")
+
+        st.subheader("Latest scan findings")
+        if not latest:
+            st.info("No scheduled monitoring runs have been recorded yet. Start monitoring or run a one-time scan.")
+        elif latest.get("status") == "FAILED":
+            st.error(f"Last scan failed: {latest.get('error_message', 'Unknown error')}")
         else:
-            st.caption("No automatic purchase-order drafts were created in this scan. Auto replenishment may be disabled, or no eligible urgent items passed the guardrails.")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Products scanned", int(latest.get("products_scanned", 0)))
+            m2.metric("Critical alerts", int(latest.get("critical_alerts", 0)))
+            m3.metric("Warnings", int(latest.get("warning_alerts", 0)))
+            m4.metric("Information alerts", int(latest.get("info_alerts", 0)))
+            alert_rows = latest.get("alerts", [])
+            if alert_rows:
+                show_df(pd.DataFrame(alert_rows), height=270)
+            else:
+                st.success("The latest scan found no alerts.")
 
-    st.subheader("Monitoring history")
-    run_history = list_monitor_runs(DB_PATH, limit=50)
-    if run_history.empty:
-        st.caption("No monitoring history yet.")
-    else:
-        history_columns = [
-            "run_id", "started_at", "completed_at", "status", "products_scanned",
-            "critical_alerts", "warning_alerts", "info_alerts", "error_message",
-        ]
-        show_df(run_history[history_columns], height=260)
-        st.download_button(
-            "Download monitoring history CSV",
-            export_csv(run_history.drop(columns=["alerts_json", "auto_replenishment_json"], errors="ignore")),
-            "stockpilot_monitoring_history.csv",
-            "text/csv",
-        )
+            st.subheader("Autonomous replenishment decisions")
+            auto_rows = latest.get("auto_replenishment", [])
+            if auto_rows:
+                auto_df = pd.DataFrame(auto_rows)
+                created_rows = auto_df[auto_df["status"] == "DRAFT_CREATED"] if "status" in auto_df else pd.DataFrame()
+                if not created_rows.empty:
+                    total_auto_value = float(created_rows["estimated_value"].sum())
+                    st.success(
+                        f"Created {len(created_rows)} internal purchase-order draft(s) "
+                        f"totalling {fmt_inr(total_auto_value)}. All are awaiting human approval."
+                    )
+                show_df(auto_df, height=260)
+            else:
+                st.caption("No automatic purchase-order drafts were created in this scan. Auto replenishment may be disabled, or no eligible urgent items passed the guardrails.")
+
+        st.subheader("Monitoring history")
+        run_history = list_monitor_runs(DB_PATH, limit=50)
+        if run_history.empty:
+            st.caption("No monitoring history yet.")
+        else:
+            history_columns = [
+                "run_id", "started_at", "completed_at", "status", "products_scanned",
+                "critical_alerts", "warning_alerts", "info_alerts", "error_message",
+            ]
+            show_df(run_history[history_columns], height=260)
+            st.download_button(
+                "Download monitoring history CSV",
+                export_csv(run_history.drop(columns=["alerts_json", "auto_replenishment_json"], errors="ignore")),
+                "stockpilot_monitoring_history.csv",
+                "text/csv",
+            )
 
 
 # REORDER & PURCHASE ORDERS
@@ -811,59 +927,111 @@ elif page == "Suppliers & Optimization":
 
 # DATA & SETTINGS
 elif page == "Data & Settings":
-    st.title("Data Management & Settings")
-    st.caption("Upload your own inventory, sales and supplier data. CSV and Excel workbooks are supported.")
-    st.info("Required inventory columns: product_id, product_name, category, supplier_id, current_stock, min_stock, max_stock, safety_stock, unit_cost, selling_price, lead_time_days. Optional: on_order, reorder_point. Sales columns: date, product_id, units_sold. Supplier columns: supplier_id, supplier_name, avg_lead_time_days, on_time_rate (0–1).")
+    if SHOWCASE_MODE:
+        st.title("Showcase Data & Settings")
+        st.warning("This public showcase uses read-only synthetic sample datasets stored in the GitHub repository. Uploads and shared dataset editing are disabled so one visitor cannot change the experience for everyone else.")
+        st.subheader("Sample dataset")
+        d1, d2, d3 = st.columns(3)
+        d1.metric("Products", len(inventory))
+        d2.metric("Sales records", len(sales))
+        d3.metric("Suppliers", len(suppliers))
+        st.write(f"Sales history: {pd.to_datetime(sales['date']).min().date()} to {pd.to_datetime(sales['date']).max().date()}")
+        st.download_button("Download sample inventory CSV", export_csv(inventory), "stockpilot_sample_inventory.csv", "text/csv")
+        st.download_button("Download sample sales CSV", export_csv(sales), "stockpilot_sample_sales.csv", "text/csv")
+        st.download_button("Download sample suppliers CSV", export_csv(suppliers), "stockpilot_sample_suppliers.csv", "text/csv")
+        st.caption("Sample files are read from the repository. Demo transactions (purchase orders, receipts and stock movements) are isolated in a temporary per-session database and are not guaranteed to persist after a session ends or the app restarts.")
+    else:
+        st.title("Data Management & Settings")
+        st.caption("Upload your inventory, sales and supplier data. CSV and Excel workbooks are supported.")
+        if CLOUD_MODE:
+            st.warning("Shared workspace: dataset uploads replace the active dataset for every signed-in user. Coordinate imports with other users before submitting.")
+        st.info("Required inventory columns: product_id, product_name, category, supplier_id, current_stock, min_stock, max_stock, safety_stock, unit_cost, selling_price, lead_time_days. Optional: on_order, reorder_point. Sales columns: date, product_id, units_sold. Supplier columns: supplier_id, supplier_name, avg_lead_time_days, on_time_rate (0–1).")
 
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.download_button("Download inventory template", export_csv(inventory.head(0)), "inventory_template.csv", "text/csv", use_container_width=True)
-    with c2:
-        st.download_button("Download sales template", export_csv(sales.head(0)), "sales_template.csv", "text/csv", use_container_width=True)
-    with c3:
-        st.download_button("Download supplier template", export_csv(suppliers.head(0)), "suppliers_template.csv", "text/csv", use_container_width=True)
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            st.download_button("Download inventory template", export_csv(inventory.head(0)), "inventory_template.csv", "text/csv", use_container_width=True)
+        with c2:
+            st.download_button("Download sales template", export_csv(sales.head(0)), "sales_template.csv", "text/csv", use_container_width=True)
+        with c3:
+            st.download_button("Download supplier template", export_csv(suppliers.head(0)), "suppliers_template.csv", "text/csv", use_container_width=True)
 
-    with st.form("data_upload_form"):
-        inv_file = st.file_uploader("Inventory file", type=["csv", "xlsx", "xls"], key="inventory_upload")
-        sales_file = st.file_uploader("Sales history file", type=["csv", "xlsx", "xls"], key="sales_upload")
-        supplier_file = st.file_uploader("Supplier file", type=["csv", "xlsx", "xls"], key="supplier_upload")
-        apply_uploads = st.form_submit_button("Validate and load uploaded files", type="primary")
-    if apply_uploads:
-        try:
-            new_inv = normalize_inventory(read_tabular_upload(inv_file, inv_file.name)) if inv_file else inventory.copy()
-            new_sales = normalize_sales(read_tabular_upload(sales_file, sales_file.name)) if sales_file else sales.copy()
-            new_suppliers = normalize_suppliers(read_tabular_upload(supplier_file, supplier_file.name)) if supplier_file else suppliers.copy()
-            missing_suppliers = sorted(set(new_inv["supplier_id"]) - set(new_suppliers["supplier_id"]))
-            if missing_suppliers:
-                st.warning("Some inventory supplier IDs are not present in the supplier file: " + ", ".join(missing_suppliers))
-            unknown_products = sorted(set(new_sales["product_id"]) - set(new_inv["product_id"]))
-            if unknown_products:
-                st.warning("Sales rows exist for product IDs not in inventory. They will be ignored by product-level forecasts: " + ", ".join(unknown_products[:10]))
-            # Importing a new inventory file is treated as a fresh stock-count baseline.
-            replace_inventory_balances(DB_PATH, new_inv)
-            new_inv = apply_inventory_balances(DB_PATH, new_inv)
-            st.session_state.inventory_df = new_inv
-            st.session_state.sales_df = new_sales
-            st.session_state.suppliers_df = new_suppliers
-            if monitor_service.is_running():
-                monitor_service.update_data_snapshot(new_inv, new_sales, new_suppliers)
-            st.session_state.pop("scan_results", None)
-            log_action(DB_PATH, agent="Data Import", event_type="DATASET_UPDATED",
-                       problem="User uploaded or refreshed inventory data.", recommendation="Run a new scan to refresh alerts and reorder recommendations.",
-                       action=f"Loaded {len(new_inv)} products, {len(new_sales)} sales rows and {len(new_suppliers)} suppliers.",
-                       approval_status="NOT_REQUIRED")
-            st.success("Files validated and loaded successfully.")
-            st.rerun()
-        except Exception as exc:
-            st.error(f"Upload failed: {exc}")
+        with st.form("data_upload_form"):
+            inv_file = st.file_uploader("Inventory file", type=["csv", "xlsx", "xls"], key="inventory_upload")
+            sales_file = st.file_uploader("Sales history file", type=["csv", "xlsx", "xls"], key="sales_upload")
+            supplier_file = st.file_uploader("Supplier file", type=["csv", "xlsx", "xls"], key="supplier_upload")
+            apply_uploads = st.form_submit_button("Validate and load uploaded files", type="primary")
+        if apply_uploads:
+            try:
+                new_inv = normalize_inventory(read_tabular_upload(inv_file, inv_file.name)) if inv_file else inventory.copy()
+                new_sales = normalize_sales(read_tabular_upload(sales_file, sales_file.name)) if sales_file else sales.copy()
+                new_suppliers = normalize_suppliers(read_tabular_upload(supplier_file, supplier_file.name)) if supplier_file else suppliers.copy()
+                missing_suppliers = sorted(set(new_inv["supplier_id"]) - set(new_suppliers["supplier_id"]))
+                if missing_suppliers:
+                    st.warning("Some inventory supplier IDs are not present in the supplier file: " + ", ".join(missing_suppliers))
+                unknown_products = sorted(set(new_sales["product_id"]) - set(new_inv["product_id"]))
+                if unknown_products:
+                    st.warning("Sales rows exist for product IDs not in inventory. They will be ignored by product-level forecasts: " + ", ".join(unknown_products[:10]))
+                # In a hosted workspace, persist the active datasets so every signed-in
+                # browser session sees the same inventory, sales and supplier inputs.
+                save_shared_data(new_inv, new_sales, new_suppliers, SHARED_DATA_DIR)
+                st.session_state.shared_data_fingerprint = shared_data_fingerprint(SHARED_DATA_DIR)
+                # Importing a new inventory file is treated as a fresh stock-count baseline.
+                replace_inventory_balances(DB_PATH, new_inv)
+                new_inv = apply_inventory_balances(DB_PATH, new_inv)
+                st.session_state.inventory_df = new_inv
+                st.session_state.sales_df = new_sales
+                st.session_state.suppliers_df = new_suppliers
+                if monitor_service is not None and monitor_service.is_running():
+                    monitor_service.update_data_snapshot(new_inv, new_sales, new_suppliers)
+                st.session_state.pop("scan_results", None)
+                log_action(DB_PATH, agent="Data Import", event_type="DATASET_UPDATED",
+                           problem="User uploaded or refreshed inventory data.", recommendation="Run a new scan to refresh alerts and reorder recommendations.",
+                           action=f"Loaded {len(new_inv)} products, {len(new_sales)} sales rows and {len(new_suppliers)} suppliers.",
+                           approval_status="NOT_REQUIRED")
+                st.success("Files validated and loaded successfully.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Upload failed: {exc}")
 
-    st.subheader("Current dataset")
-    d1, d2, d3 = st.columns(3)
-    d1.metric("Products", len(inventory))
-    d2.metric("Sales records", len(sales))
-    d3.metric("Suppliers", len(suppliers))
-    st.write(f"Sales history: {pd.to_datetime(sales['date']).min().date()} to {pd.to_datetime(sales['date']).max().date()}")
-    st.caption("Data currently lives in Streamlit session memory. Purchase-order drafts and the audit log are stored persistently in the local SQLite database.")
+        st.subheader("Current dataset")
+        d1, d2, d3 = st.columns(3)
+        d1.metric("Products", len(inventory))
+        d2.metric("Sales records", len(sales))
+        d3.metric("Suppliers", len(suppliers))
+        st.write(f"Sales history: {pd.to_datetime(sales['date']).min().date()} to {pd.to_datetime(sales['date']).max().date()}")
+        st.caption("Inventory, sales and supplier datasets are shared through the server data folder. Stock balances, purchase orders, receipts, monitoring history and audit logs are stored in the persistent SQLite database.")
+
+        if CLOUD_MODE:
+            st.subheader("Cloud database backup")
+            st.download_button(
+                "Download a consistent database backup",
+                data=database_backup_bytes(DB_PATH),
+                file_name="stockpilot_inventory_ai_backup.db",
+                mime="application/octet-stream",
+                help="Downloads a consistent SQLite backup, including committed database journal data.",
+            )
+            with st.expander("Restore an existing StockPilot database (migration from your computer)"):
+                st.warning("Use this once, before inviting other users. Restoring replaces the current cloud database. A backup of the current cloud database is created automatically. Stop local StockPilot first so its SQLite write-ahead log is fully checkpointed before selecting the file.")
+                db_upload = st.file_uploader("Select your local inventory_ai.db", type=["db", "sqlite", "sqlite3"], key="cloud_db_restore_upload")
+                confirm_restore = st.checkbox("I understand that the uploaded database will replace the current cloud database.", key="confirm_cloud_db_restore")
+                if st.button("Validate and restore database", type="secondary", disabled=(db_upload is None or not confirm_restore)):
+                    try:
+                        if monitor_service is not None and monitor_service.is_running():
+                            monitor_service.stop()
+                        backup_path, restore_message = restore_database(DB_PATH, db_upload.getvalue())
+                        if "restored successfully" not in restore_message.lower():
+                            st.error(restore_message)
+                        else:
+                            init_db(DB_PATH)
+                            ensure_v14_schema(DB_PATH)
+                            for key in ["inventory_df", "sales_df", "suppliers_df", "shared_data_fingerprint", "scan_results"]:
+                                st.session_state.pop(key, None)
+                            st.success(restore_message)
+                            if backup_path:
+                                st.info(f"Previous cloud database backed up as: {backup_path.name}")
+                            st.rerun()
+                    except Exception as exc:
+                        st.error(f"Database restore failed: {type(exc).__name__}: {exc}")
 
 
 # ACTIVITY LOG

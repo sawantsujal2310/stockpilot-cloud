@@ -1,0 +1,10 @@
+StockPilot v1.5.2 — Public Showcase Edition
+
+- Added a public-demo mode suitable for Streamlit Community Cloud.
+- Loads synthetic sample inventory, sales and supplier datasets directly from the GitHub repository.
+- Gives each Streamlit browser session its own temporary SQLite database for demo purchase orders, receipts, stock balances, scan history and audit events.
+- Adds a per-session reset action; one visitor cannot overwrite another visitor's demo transactions.
+- Disables CSV/XLSX uploads and shared dataset writes in showcase mode.
+- Disables recurring background monitoring in showcase mode; manual scans and optional one-time demo replenishment remain available.
+- Displays clear notices that demo data is synthetic and transactions are temporary, non-persistent and not suitable for real business records.
+- Removes Render deployment configuration; the target host is Streamlit Community Cloud.
